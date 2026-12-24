@@ -1,4 +1,5 @@
 ﻿import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { api, toAbsoluteUrl } from '../lib/api'
 import { useTenant } from '../lib/tenant'
@@ -14,7 +15,9 @@ import {
   HiOutlineCurrencyDollar,
   HiOutlineOfficeBuilding,
   HiOutlineArrowRight,
-  HiOutlineTrendingUp
+  HiOutlineSearch,
+  HiOutlineTrendingUp,
+  HiOutlineX
 } from 'react-icons/hi'
 
 const toDDMMYYYY = (d?: string | null) => {
@@ -89,6 +92,17 @@ type Payment = {
   teacher_name?: string | null
 }
 
+type HighlightedStudent = {
+  id: number
+  name: string
+  photo_url?: string | null
+  months_paid: number
+  attendance_rate?: number | null
+  attended: number
+  expected: number
+  payment_status: string
+}
+
 const CL_TZ = 'America/Santiago'
 const fmtCLP = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' })
 const dayNames = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
@@ -155,6 +169,40 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [summary, setSummary] = useState<any>(null)
+  const [highlightsOpen, setHighlightsOpen] = useState(false)
+  const [highlightsLoading, setHighlightsLoading] = useState(false)
+  const [highlightsError, setHighlightsError] = useState('')
+  const [allHighlights, setAllHighlights] = useState<HighlightedStudent[]>([])
+  const [highlightSearch, setHighlightSearch] = useState('')
+
+  const openHighlights = async () => {
+    setHighlightsOpen(true)
+    setHighlightsLoading(true)
+    setHighlightsError('')
+    setHighlightSearch('')
+    try {
+      const res = await api.get('/api/pms/dashboard/highlights')
+      setAllHighlights(res.data?.items || [])
+    } catch (e: any) {
+      setHighlightsError(e?.message || 'No se pudo cargar la lista de alumnos.')
+    } finally {
+      setHighlightsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!highlightsOpen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHighlightsOpen(false)
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onEscape)
+    }
+  }, [highlightsOpen])
 
   const load = async () => {
     if (tenantId == null) return
@@ -178,7 +226,14 @@ export default function DashboardPage() {
   const paymentsRecent = summary?.recent_payments || []
   const alerts = summary?.alerts || { pending_count: 0, birthdays: [], soon_end: [] }
   const attendances30d = summary?.attendance_30d || 0
-  const highlightedStudents = summary?.highlighted_students || { total: 0, by_tier: { '4': 0, '6': 0, '12': 0 }, items: [] }
+  const highlightedStudents = summary?.highlighted_students || { total: 0, by_tier: { '3': 0, '6': 0, '12': 0 }, items: [] }
+  const filteredHighlights = useMemo(() => {
+    const query = highlightSearch.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    if (!query) return allHighlights
+    return allHighlights.filter((student) =>
+      student.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(query)
+    )
+  }, [allHighlights, highlightSearch])
   const attendanceOperatingDays = countOperatingDaysLast30(CL_TZ)
   const attendanceDailyAverage = Math.round((attendances30d / attendanceOperatingDays) * 10) / 10
 
@@ -462,21 +517,21 @@ export default function DashboardPage() {
 	                </div>
 	                <div>
 	                  <h2 className="text-lg font-black text-white tracking-tight">Alumnos destacados</h2>
-	                  <p className="text-[9px] font-bold text-fuchsia-200 uppercase tracking-widest">Asistencia + pagos al día</p>
+	                  <p className="text-[9px] font-bold text-fuchsia-200 uppercase tracking-widest">Meses pagados + asistencia</p>
 	                </div>
 	              </div>
 	              <div className="text-right">
 	                <div className="text-3xl font-black text-white leading-none">{highlightedStudents.total || 0}</div>
-	                <div className="mt-1 text-[8px] font-black uppercase tracking-widest text-zinc-400">Cumplen</div>
+	                <div className="mt-1 text-[8px] font-black uppercase tracking-widest text-zinc-400">3M+ pagados</div>
 	              </div>
 	            </div>
 
 	            <div className="p-6 space-y-5">
 	              <div className="grid grid-cols-3 gap-2">
 	                {[
-	                  ['4M', highlightedStudents.by_tier?.['4'] || 0, 'Constancia'],
-	                  ['6M', highlightedStudents.by_tier?.['6'] || 0, 'Disciplina'],
-	                  ['12M', highlightedStudents.by_tier?.['12'] || 0, 'Excelencia'],
+	                  ['3M+', highlightedStudents.by_tier?.['3'] || 0, 'Pagados'],
+	                  ['6M+', highlightedStudents.by_tier?.['6'] || 0, 'Pagados'],
+	                  ['12M+', highlightedStudents.by_tier?.['12'] || 0, 'Pagados'],
 	                ].map(([label, value, caption]) => (
 	                  <div key={label} className="rounded-2xl border border-gray-100 bg-gray-50 px-3 py-3 text-center">
 	                    <div className="text-sm font-black text-fuchsia-600">{label}</div>
@@ -488,12 +543,12 @@ export default function DashboardPage() {
 
 	              {!highlightedStudents.items?.length ? (
 	                <div className="rounded-2xl border border-dashed border-gray-200 bg-gray-50 py-8 text-center">
-	                  <p className="text-[10px] font-black uppercase tracking-widest text-gray-400">Sin alumnos destacados aún</p>
-	                  <p className="mt-2 px-6 text-xs font-bold text-gray-500">Aparecerán al cumplir asistencia mínima y pagos al día.</p>
+	                  <p className="text-[10px] font-black uppercase tracking-widest text-gray-400">Aún no hay alumnos con 3M pagados</p>
+	                  <p className="mt-2 px-6 text-xs font-bold text-gray-500">Los meses se cuentan por períodos pagados y completados. La asistencia se muestra aparte.</p>
 	                </div>
 	              ) : (
 	                <div className="space-y-3">
-	                  {highlightedStudents.items.slice(0, 3).map((student: any) => (
+	                  {highlightedStudents.items.slice(0, 5).map((student: any) => (
 	                    <Link key={student.id} to={`/students/${student.id}`} className="group/student flex items-center gap-3 rounded-2xl border border-gray-100 bg-white px-3 py-3 shadow-sm hover:border-fuchsia-200 hover:bg-fuchsia-50/40 transition-all">
 	                      <div className="h-11 w-11 rounded-2xl overflow-hidden bg-fuchsia-50 text-fuchsia-600 flex items-center justify-center font-black shrink-0 border border-fuchsia-100">
 	                        {student.photo_url ? (
@@ -505,17 +560,26 @@ export default function DashboardPage() {
 	                      <div className="min-w-0 flex-1">
 	                        <div className="text-sm font-black text-gray-950 truncate group-hover/student:text-fuchsia-700">{student.name}</div>
 	                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-	                          <span className="rounded-full bg-fuchsia-50 px-2 py-0.5 text-[8px] font-black uppercase tracking-widest text-fuchsia-700 border border-fuchsia-100">{student.tier_months}M</span>
-	                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[8px] font-black uppercase tracking-widest text-emerald-700 border border-emerald-100">Al día</span>
+	                          <span className="rounded-full bg-fuchsia-50 px-2 py-0.5 text-[8px] font-black uppercase tracking-widest text-fuchsia-700 border border-fuchsia-100">{student.months_paid}M pagados</span>
+	                          <span className={`rounded-full px-2 py-0.5 text-[8px] font-black uppercase tracking-widest border ${student.payment_status === 'Al dia' ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-rose-50 text-rose-700 border-rose-100'}`}>{student.payment_status === 'Al dia' ? 'Al día' : 'Pendiente'}</span>
 	                        </div>
 	                      </div>
 	                      <div className="text-right shrink-0">
-	                        <div className="text-sm font-black text-gray-950">{Math.round(student.attendance_rate || 0)}%</div>
-	                        <div className="text-[8px] font-black uppercase tracking-widest text-gray-400">{student.attended}/{student.expected}</div>
+	                        <div className="text-sm font-black text-gray-950">{student.attendance_rate == null ? '--' : `${Math.round(student.attendance_rate)}%`}</div>
+	                        <div className="text-[8px] font-black uppercase tracking-widest text-gray-400">Asistencia {student.attended}/{student.expected}</div>
 	                      </div>
 	                    </Link>
 	                  ))}
 	                </div>
+	              )}
+	              {highlightedStudents.total > highlightedStudents.items.length && (
+	                <button
+	                  type="button"
+	                  onClick={openHighlights}
+	                  className="w-full rounded-2xl border border-fuchsia-100 bg-fuchsia-50 px-4 py-3 text-xs font-black text-fuchsia-700 transition-colors hover:bg-fuchsia-100"
+	                >
+	                  Ver todos los alumnos destacados ({highlightedStudents.total})
+	                </button>
 	              )}
 	            </div>
 	          </section>
@@ -560,6 +624,72 @@ export default function DashboardPage() {
 	          </section>
         </div>
       </div>
+      {highlightsOpen && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-gray-950/75 p-3 backdrop-blur-sm sm:p-6"
+          onMouseDown={(event) => { if (event.target === event.currentTarget) setHighlightsOpen(false) }}
+        >
+          <div role="dialog" aria-modal="true" aria-label="Alumnos destacados" className="flex max-h-[calc(100dvh-1.5rem)] w-full max-w-2xl flex-col overflow-hidden rounded-[28px] bg-white shadow-2xl sm:max-h-[calc(100dvh-3rem)]">
+            <div className="flex shrink-0 items-start justify-between gap-4 bg-gradient-to-r from-gray-950 to-gray-900 px-5 py-5 text-white sm:px-7">
+              <div>
+                <p className="text-[10px] font-black uppercase tracking-widest text-fuchsia-300">Seguimiento de alumnos</p>
+                <h2 className="mt-1 text-xl font-black">Alumnos destacados</h2>
+                <p className="mt-1 text-xs text-gray-300">{highlightedStudents.total} alumnos con 3M+ pagados. La asistencia se muestra aparte.</p>
+              </div>
+              <button type="button" aria-label="Cerrar" onClick={() => setHighlightsOpen(false)} className="rounded-xl bg-white/10 p-2 text-white transition-colors hover:bg-white/20">
+                <HiOutlineX className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="shrink-0 border-b border-gray-100 px-5 py-4 sm:px-7">
+              <label className="flex items-center gap-3 rounded-2xl border border-gray-200 bg-gray-50 px-4 py-3 focus-within:border-fuchsia-400">
+                <HiOutlineSearch className="h-5 w-5 shrink-0 text-gray-400" />
+                <input
+                  autoFocus
+                  type="search"
+                  value={highlightSearch}
+                  onChange={(event) => setHighlightSearch(event.target.value)}
+                  placeholder="Buscar alumno por nombre..."
+                  className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-gray-950 outline-none placeholder:text-gray-400"
+                />
+              </label>
+            </div>
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-4 sm:px-7">
+              {highlightsLoading ? (
+                <p className="py-10 text-center text-sm font-semibold text-gray-500">Cargando alumnos...</p>
+              ) : highlightsError ? (
+                <p className="py-10 text-center text-sm font-semibold text-rose-600">{highlightsError}</p>
+              ) : filteredHighlights.length === 0 ? (
+                <p className="py-10 text-center text-sm font-semibold text-gray-500">No se encontraron alumnos.</p>
+              ) : filteredHighlights.map((student) => (
+                <Link
+                  key={student.id}
+                  to={`/students/${student.id}`}
+                  onClick={() => setHighlightsOpen(false)}
+                  className="flex items-center gap-3 rounded-2xl border border-gray-100 bg-white p-3 transition-colors hover:border-fuchsia-200 hover:bg-fuchsia-50/40"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-fuchsia-100 bg-fuchsia-50 font-black text-fuchsia-600">
+                    {student.photo_url ? <img src={toAbsoluteUrl(student.photo_url)} alt="" className="h-full w-full object-cover" /> : student.name.slice(0, 2).toUpperCase()}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-black text-gray-950">{student.name}</p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      <span className="rounded-full border border-fuchsia-100 bg-fuchsia-50 px-2 py-0.5 text-[9px] font-black text-fuchsia-700">{student.months_paid}M pagados</span>
+                      <span className={`rounded-full border px-2 py-0.5 text-[9px] font-black ${student.payment_status === 'Al dia' ? 'border-emerald-100 bg-emerald-50 text-emerald-700' : 'border-rose-100 bg-rose-50 text-rose-700'}`}>
+                        {student.payment_status === 'Al dia' ? 'Al día' : 'Pendiente'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-black text-gray-950">{student.attendance_rate == null ? '--' : `${Math.round(student.attendance_rate)}%`}</p>
+                    <p className="text-[9px] font-bold text-gray-400">Asistencia</p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   )
 }

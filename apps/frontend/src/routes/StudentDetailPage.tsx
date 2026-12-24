@@ -530,7 +530,7 @@ export default function StudentDetailPage() {
   const activeEnrollments = enrollments.filter((e) => !!e.is_active)
   const historicalEnrollments = enrollments.filter((e) => !e.is_active)
   const highlight = data.highlight_progress
-  const highlightTargetMonths = highlight?.target_tier_months || highlight?.next_tier_months || highlight?.current_tier_months || 4
+  const highlightTargetMonths = highlight?.target_tier_months || highlight?.next_tier_months || highlight?.current_tier_months || 3
   const highlightStageMonths = highlight?.stage_months || highlightTargetMonths
   const highlightProgress = Math.min(100, Math.max(0, Math.round(highlight?.stage_progress_percent ?? highlight?.progress_percent ?? 0)))
   const highlightTitle = highlight?.current_tier_label

@@ -153,7 +153,7 @@ async def _student_highlight_progress(
     today: date,
 ) -> dict[str, object]:
     tiers = [
-        {"months": 4, "threshold": 90.0, "label": "Constancia 4M"},
+        {"months": 3, "threshold": 90.0, "label": "Constancia 3M"},
         {"months": 6, "threshold": 95.0, "label": "Disciplina 6M"},
         {"months": 12, "threshold": 95.0, "label": "Excelencia 12M"},
     ]
@@ -169,8 +169,8 @@ async def _student_highlight_progress(
             "progress_percent": 0,
             "stage_months": 1,
             "stage_progress_percent": 0,
-            "next_tier_months": 4,
-            "next_tier_label": "Constancia 4M",
+            "next_tier_months": 3,
+            "next_tier_label": "Constancia 3M",
             "required_attendance": 90.0,
             "attendance_rate": 0,
             "attended": 0,
@@ -300,8 +300,8 @@ async def _student_highlight_progress(
             bool(enr.end_date and today - timedelta(days=7) <= enr.end_date <= today)
             for enr, _course in active_rows
         )
-    if months_completed < 4:
-        stage_months = min(4, max(1, months_completed + 1))
+    if months_completed < 3:
+        stage_months = min(3, max(1, months_completed + 1))
     elif achieved and next_tier:
         stage_months = int(next_tier["months"])
     else:
@@ -326,12 +326,11 @@ async def _student_highlight_progress(
         message = "Ya alcanzaste la meta de excelencia 12M."
     elif achieved:
         message = f"Ya lograste {achieved['label']}. Siguiente meta: {active_tier['label']}."
-    elif months_completed < 4:
+    elif months_completed < 3:
         stage_messages = {
             0: "Primer objetivo: completar 1 mes.",
             1: "Primer mes listo. Vamos por el segundo.",
-            2: "Dos meses listos. Vamos por el tercero.",
-            3: "Tres meses listos. Vamos por Constancia 4M.",
+            2: "Dos meses listos. Ya falta poco para Constancia 3M.",
         }
         message = stage_messages.get(months_completed, f"Siguiente objetivo: {stage_months}M.")
     else:
@@ -351,11 +350,11 @@ async def _student_highlight_progress(
             celebration_title = "Dos meses firmes"
             celebration_message = "Tu ritmo ya se nota. Sigue sumando pasos."
         elif celebration_months == 3:
-            celebration_title = "Tres meses constantes"
-            celebration_message = "Estas muy cerca de la meta 4M."
+            celebration_title = "Constancia 3M lograda" if achieved else "Tres meses completados"
+            celebration_message = "Llegaste a tu primera meta. Sigue avanzando." if achieved else "Sigue cuidando tu asistencia para alcanzar la meta."
         elif celebration_months == 4:
-            celebration_title = "Constancia 4M lograda"
-            celebration_message = "Este avance merece reconocimiento."
+            celebration_title = "Cuatro meses en marcha"
+            celebration_message = "Tu recorrido sigue creciendo. Vamos por la siguiente meta."
         elif celebration_months == 6:
             celebration_title = "Disciplina 6M lograda"
             celebration_message = "Tu compromiso marca diferencia."
@@ -372,7 +371,11 @@ async def _student_highlight_progress(
         "stage_months": stage_months,
         "stage_progress_percent": stage_progress_percent,
         "period_completion_percent": period_completion,
-        "celebration_key": f"highlight-{celebration_months}m" if celebration_months else None,
+        "celebration_key": (
+            f"highlight-{celebration_months}m-achieved"
+            if celebration_months == 3 and achieved
+            else f"highlight-{celebration_months}m" if celebration_months else None
+        ),
         "celebration_months": celebration_months,
         "celebration_title": celebration_title,
         "celebration_message": celebration_message,

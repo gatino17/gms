@@ -153,7 +153,7 @@ export default function StudentPortal() {
   const highlight = summary?.highlight_progress
   const tenantLogo = toAbsoluteUrl(summary?.tenant?.logo_url)
   const onlinePaymentsEnabled = !!summary?.tenant?.online_payments_enabled
-  const targetMonths = highlight?.target_tier_months || highlight?.next_tier_months || highlight?.current_tier_months || 4
+  const targetMonths = highlight?.target_tier_months || highlight?.next_tier_months || highlight?.current_tier_months || 3
   const progressPercent = Math.min(100, Math.max(0, Math.round(highlight?.stage_progress_percent ?? highlight?.progress_percent ?? 0)))
   const stageMonths = highlight?.stage_months || targetMonths
   const highlightTitle = highlight?.current_tier_label

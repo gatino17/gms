@@ -133,10 +133,10 @@ const paymentLabel = (status?: string | null) => {
 }
 
 const highlightTierLabel = (months?: number | null) => {
-  if (!months || months < 4) return ''
+  if (!months || months < 3) return ''
   if (months >= 12) return '12M'
   if (months >= 6) return '6M'
-  return '4M'
+  return '3M'
 }
 
 const StudentCode = ({ id, months, className = '' }: { id: number; months?: number | null; className?: string }) => {

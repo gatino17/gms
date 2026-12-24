@@ -39,132 +39,149 @@ def _course_days(course: Course) -> list[int]:
     ]
 
 
-def _count_weekdays(start: date, end: date, dows: list[int]) -> int:
-    if start > end or not dows:
-        return 0
-    total = 0
-    for dow in set(dows):
-        current = start
-        diff = (dow - current.weekday()) % 7
-        current += timedelta(days=diff)
-        while current <= end:
-            total += 1
-            current += timedelta(days=7)
-    return total
+async def _highlighted_students(
+    db: AsyncSession, tenant_id: int, today: date, limit: int | None = 5
+) -> dict[str, Any]:
+    students = (
+        await db.execute(select(Student).where(Student.tenant_id == tenant_id, Student.is_active.is_(True)))
+    ).scalars().all()
+    empty = {"total": 0, "by_tier": {"3": 0, "6": 0, "12": 0}, "items": []}
+    if not students:
+        return empty
 
-
-async def _highlighted_students(db: AsyncSession, tenant_id: int, today: date) -> dict[str, Any]:
-    tiers = [
-        {"months": 12, "threshold": 95.0, "label": "Excelencia 12M"},
-        {"months": 6, "threshold": 95.0, "label": "Disciplina 6M"},
-        {"months": 4, "threshold": 90.0, "label": "Constancia 4M"},
-    ]
-    min_cutoff = _subtract_months(today, 12)
-
-    rows = (
+    students_by_id = {student.id: student for student in students}
+    payment_rows = (
         await db.execute(
-            select(Student, Enrollment, Course)
-            .join(Enrollment, and_(Enrollment.student_id == Student.id, Enrollment.tenant_id == tenant_id))
-            .join(Course, and_(Course.id == Enrollment.course_id, Course.tenant_id == tenant_id))
+            select(Payment.student_id, Payment.course_id, Payment.period_start, Payment.period_end, Course)
+            .outerjoin(Course, and_(Course.id == Payment.course_id, Course.tenant_id == tenant_id))
             .where(
-                Student.tenant_id == tenant_id,
-                Student.is_active.is_(True),
+                Payment.tenant_id == tenant_id,
+                Payment.student_id.in_(list(students_by_id)),
+                func.lower(Payment.type) == "monthly",
+                Payment.period_start.is_not(None),
+                Payment.period_end.is_not(None),
+            )
+        )
+    ).all()
+
+    paid_months: dict[int, set[tuple[int, int]]] = {}
+    periods: dict[int, list[tuple[int | None, date, date, Course | None]]] = {}
+    for student_id, course_id, start, end, course in payment_rows:
+        if student_id is None or start is None or end is None or student_id not in students_by_id:
+            continue
+        periods.setdefault(student_id, []).append((course_id, start, end, course))
+        if end <= today:
+            paid_months.setdefault(student_id, set()).add((start.year, start.month))
+
+    qualifying_ids = [student_id for student_id, months in paid_months.items() if len(months) >= 3]
+    if not qualifying_ids:
+        return empty
+
+    enrollment_rows = (
+        await db.execute(
+            select(Enrollment.student_id, Enrollment.course_id)
+            .where(
+                Enrollment.tenant_id == tenant_id,
+                Enrollment.student_id.in_(qualifying_ids),
                 Enrollment.is_active.is_(True),
-                Course.is_active.is_(True),
             )
         )
     ).all()
+    active_courses: dict[int, set[int]] = {}
+    for student_id, course_id in enrollment_rows:
+        active_courses.setdefault(student_id, set()).add(course_id)
 
-    by_student: dict[int, dict[str, Any]] = {}
-    course_ids: set[int] = set()
-    for student, enrollment, course in rows:
-        course_ids.add(course.id)
-        entry = by_student.setdefault(
-            student.id,
-            {
-                "student": student,
-                "enrollments": [],
-            },
-        )
-        entry["enrollments"].append((enrollment, course))
-
-    if not by_student:
-        return {"total": 0, "by_tier": {"4": 0, "6": 0, "12": 0}, "items": []}
-
-    attendance_set: set[tuple[int, int, date]] = set()
-    min_cutoff_dt = datetime.combine(min_cutoff, datetime.min.time())
-    tomorrow_dt = datetime.combine(today + timedelta(days=1), datetime.min.time())
-    att_rows = (
-        await db.execute(
-            select(Attendance.student_id, Attendance.course_id, Attendance.attended_at)
-            .where(
-                Attendance.tenant_id == tenant_id,
-                Attendance.student_id.in_(list(by_student.keys())),
-                Attendance.course_id.in_(list(course_ids)),
-                Attendance.attended_at >= min_cutoff_dt,
-                Attendance.attended_at < tomorrow_dt,
-                or_(Attendance.notes == None, Attendance.notes != "clase_suelta"),
+    min_cutoff = _subtract_months(today, 12)
+    course_ids = {
+        course_id
+        for student_id in qualifying_ids
+        for course_id, start, end, course in periods.get(student_id, [])
+        if course_id is not None and course is not None and start <= today and end >= min_cutoff
+    }
+    attendance_by_student: dict[int, set[tuple[int, date]]] = {}
+    if course_ids:
+        attendance_rows = (
+            await db.execute(
+                select(Attendance.student_id, Attendance.course_id, Attendance.attended_at)
+                .where(
+                    Attendance.tenant_id == tenant_id,
+                    Attendance.student_id.in_(qualifying_ids),
+                    Attendance.course_id.in_(course_ids),
+                    Attendance.attended_at >= datetime.combine(min_cutoff, datetime.min.time()),
+                    Attendance.attended_at < datetime.combine(today + timedelta(days=1), datetime.min.time()),
+                    or_(Attendance.notes.is_(None), Attendance.notes != "clase_suelta"),
+                )
             )
-        )
-    ).all()
-    for student_id, course_id, attended_at in att_rows:
-        attendance_set.add((int(student_id), int(course_id), attended_at.date()))
+        ).all()
+        for student_id, course_id, attended_at in attendance_rows:
+            attendance_by_student.setdefault(student_id, set()).add((course_id, attended_at.date()))
 
     highlighted: list[dict[str, Any]] = []
-    by_tier = {"4": 0, "6": 0, "12": 0}
+    by_tier = {"3": 0, "6": 0, "12": 0}
+    for student_id in qualifying_ids:
+        student = students_by_id[student_id]
+        months_completed = len(paid_months[student_id])
+        tier_months = max(months for months in (3, 6, 12) if months_completed >= months)
+        for months in (3, 6, 12):
+            if months_completed >= months:
+                by_tier[str(months)] += 1
 
-    for student_id, entry in by_student.items():
-        student: Student = entry["student"]
-        enrollments: list[tuple[Enrollment, Course]] = entry["enrollments"]
-        payments_current = all(enr.end_date is not None and enr.end_date >= today for enr, _course in enrollments)
-        if not payments_current:
-            continue
-
-        best: dict[str, Any] | None = None
-        for tier in tiers:
-            cutoff = _subtract_months(today, int(tier["months"]))
-            if student.joined_at and student.joined_at > cutoff:
+        covered_periods: dict[int, list[tuple[date, date]]] = {}
+        expected_slots: set[tuple[int, date]] = set()
+        current_paid_courses: set[int] = set()
+        for course_id, start, end, course in periods[student_id]:
+            if course_id is None:
                 continue
-            if not any(enr.start_date <= cutoff for enr, _course in enrollments):
+            if start <= today <= end:
+                current_paid_courses.add(course_id)
+            if course is None:
                 continue
-
-            expected = 0
-            attended = 0
-            for enr, course in enrollments:
-                window_start = max(enr.start_date, cutoff)
-                window_end = min(enr.end_date or today, today)
-                if window_start > window_end:
-                    continue
-                expected += _count_weekdays(window_start, window_end, _course_days(course))
-                attended += sum(
-                    1
-                    for sid, cid, att_date in attendance_set
-                    if sid == student_id and cid == course.id and window_start <= att_date <= window_end
-                )
-
-            if expected <= 0:
+            window_start, window_end = max(start, min_cutoff), min(end, today)
+            if window_start > window_end:
                 continue
-            rate = min(100.0, round((attended / expected) * 100, 1))
-            if rate >= float(tier["threshold"]):
-                best = {
-                    "id": student.id,
-                    "name": f"{student.first_name} {student.last_name}",
-                    "photo_url": student.photo_url,
-                    "tier_months": tier["months"],
-                    "tier_label": tier["label"],
-                    "attendance_rate": rate,
-                    "attended": attended,
-                    "expected": expected,
-                    "payment_status": "Al dia",
-                }
-                break
+            covered_periods.setdefault(course_id, []).append((window_start, window_end))
+            for dow in set(_course_days(course)):
+                class_date = window_start + timedelta(days=(dow - window_start.weekday()) % 7)
+                while class_date <= window_end:
+                    expected_slots.add((course_id, class_date))
+                    class_date += timedelta(days=7)
 
-        if best:
-            by_tier[str(best["tier_months"])] += 1
-            highlighted.append(best)
+        attended = sum(
+            1
+            for course_id, attendance_date in attendance_by_student.get(student_id, set())
+            if any(start <= attendance_date <= end for start, end in covered_periods.get(course_id, []))
+        )
+        expected = len(expected_slots)
+        attended = min(attended, expected)
+        rate = min(100.0, round((attended / expected) * 100, 1)) if expected else None
+        enrolled_courses = active_courses.get(student_id, set())
+        payments_current = bool(enrolled_courses) and enrolled_courses.issubset(current_paid_courses)
+        highlighted.append({
+            "id": student.id,
+            "name": f"{student.first_name} {student.last_name}",
+            "photo_url": student.photo_url,
+            "tier_months": tier_months,
+            "months_paid": months_completed,
+            "attendance_rate": rate,
+            "attended": attended,
+            "expected": expected,
+            "payment_status": "Al dia" if payments_current else "Pendiente",
+        })
 
-    highlighted.sort(key=lambda item: (int(item["tier_months"]), float(item["attendance_rate"]), int(item["attended"])), reverse=True)
-    return {"total": len(highlighted), "by_tier": by_tier, "items": highlighted[:5]}
+    highlighted.sort(
+        key=lambda item: (int(item["tier_months"]), int(item["months_paid"]), float(item["attendance_rate"] or 0)),
+        reverse=True,
+    )
+    return {"total": len(highlighted), "by_tier": by_tier, "items": highlighted[:limit] if limit is not None else highlighted}
+
+
+@router.get("/highlights")
+async def get_highlights(
+    tenant_id: int = Depends(get_tenant_id),
+    db: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    today = datetime.now(ZoneInfo("America/Santiago")).date()
+    return await _highlighted_students(db, tenant_id, today, limit=None)
 
 @router.get("/summary")
 async def get_summary(

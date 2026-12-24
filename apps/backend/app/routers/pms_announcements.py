@@ -4,13 +4,17 @@ from datetime import date, datetime
 from pathlib import Path
 import secrets
 from typing import List
+from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from jose import JWTError, jwt
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.pms import models, schemas
-from app.pms.deps import get_db_session, get_tenant_id
+from app.pms.deps import get_current_student, get_db_session, get_tenant_id, reusable_oauth2
+from app.routers.pms_teachers import _get_current_portal_teacher
 
 router = APIRouter(prefix="/api/pms/announcements", tags=["pms-announcements"])
 
@@ -18,23 +22,15 @@ router = APIRouter(prefix="/api/pms/announcements", tags=["pms-announcements"])
 @router.get("/", response_model=List[schemas.AnnouncementOut])
 @router.get("", response_model=List[schemas.AnnouncementOut])
 async def list_announcements(
+    tenant_id: int = Depends(get_tenant_id),
     db: AsyncSession = Depends(get_db_session),
     active_only: bool = Query(default=True),
     date_ref: date | None = Query(default=None),
     audience: str | None = Query(default=None),
     limit: int = Query(default=4, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
-    x_tenant_id: int | None = Header(default=None, alias="X-Tenant-ID"),
 ):
-    """
-    Lista anuncios por tenant. Para el portal móvil, solo requiere X-Tenant-ID.
-    - active_only: si es True, filtra por is_active y ventana de fechas.
-    - date_ref: fecha de referencia para vigencia (hoy por defecto).
-    - limit/offset: paginación (por defecto 4, como la app móvil).
-    """
-    if x_tenant_id is None:
-        raise HTTPException(status_code=400, detail="X-Tenant-ID header requerido")
-    tenant_id = x_tenant_id
+    """Administrative view of a tenant's announcements."""
     ref = date_ref or date.today()
     stmt = select(models.Announcement).where(models.Announcement.tenant_id == tenant_id)
     if active_only:
@@ -57,6 +53,82 @@ async def list_announcements(
     ).offset(offset).limit(limit)
     res = await db.execute(stmt)
     return res.scalars().all()
+
+
+async def _portal_viewer(
+    db: AsyncSession = Depends(get_db_session),
+    token: str = Depends(reusable_oauth2),
+) -> tuple[int, str]:
+    try:
+        claims = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+    except JWTError:
+        raise HTTPException(status_code=403, detail="Token invalido")
+
+    if claims.get("role") == "student":
+        student = await get_current_student(db=db, token=token)
+        if claims.get("tenant_id") is None or claims["tenant_id"] != student.tenant_id:
+            raise HTTPException(status_code=403, detail="Token de alumno invalido")
+        tenant = await db.get(models.Tenant, student.tenant_id)
+        if not tenant or not tenant.mobile_enabled or not tenant.student_portal_enabled:
+            raise HTTPException(status_code=403, detail="Portal de alumnos no habilitado")
+        return student.tenant_id, "students"
+
+    if claims.get("role") == "teacher":
+        teacher = await _get_current_portal_teacher(db=db, token=token)
+        return teacher.tenant_id, "teachers"
+
+    raise HTTPException(status_code=403, detail="Token no es del portal")
+
+
+def _add_months(value: date, months: int) -> date:
+    month_index = value.year * 12 + value.month - 1 + months
+    year, month_index = divmod(month_index, 12)
+    month = month_index + 1
+    next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last_day = (next_month - date.resolution).day
+    return date(year, month, min(value.day, last_day))
+
+
+def _visible_in_portal(announcement: models.Announcement, audience: str, today: date) -> bool:
+    anchor = announcement.start_date or announcement.created_at.date()
+    if audience == "students":
+        if announcement.end_date:
+            return announcement.end_date >= today
+        return (anchor.year, anchor.month) == (today.year, today.month)
+
+    # Teacher notices remain available for at least two months, unless their end date is later.
+    visible_until = _add_months(anchor, 2)
+    if announcement.end_date and announcement.end_date > visible_until:
+        visible_until = announcement.end_date
+    return visible_until >= today
+
+
+@router.get("/portal", response_model=List[schemas.AnnouncementOut])
+async def list_portal_announcements(
+    viewer: tuple[int, str] = Depends(_portal_viewer),
+    db: AsyncSession = Depends(get_db_session),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
+    tenant_id, audience = viewer
+    today = datetime.now(ZoneInfo(settings.tz)).date()
+    stmt = (
+        select(models.Announcement)
+        .where(
+            models.Announcement.tenant_id == tenant_id,
+            models.Announcement.is_active.is_(True),
+            or_(models.Announcement.start_date.is_(None), models.Announcement.start_date <= today),
+            or_(
+                models.Announcement.audience == audience,
+                models.Announcement.audience == "both",
+                models.Announcement.audience.is_(None),
+            ),
+        )
+        .order_by(models.Announcement.sort_order.nulls_last(), models.Announcement.created_at.desc())
+    )
+    res = await db.execute(stmt)
+    visible = [item for item in res.scalars().all() if _visible_in_portal(item, audience, today)]
+    return visible[offset:offset + limit]
 
 
 @router.post("/", response_model=schemas.AnnouncementOut)

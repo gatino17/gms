@@ -12,7 +12,6 @@ from sqlalchemy import select
 
 from app.db.session import get_db
 from app.core.config import settings
-from app.core import security
 from app.pms import models
 from app.schemas import token as token_schema
 
@@ -37,26 +36,30 @@ async def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Could not validate credentials",
         )
-    # Si el token viene con jti, validar que la sesión siga activa.
+    if payload.get("role") != "admin" or token_data.sub is None:
+        raise HTTPException(status_code=403, detail="Token no es de administrador")
     jti = payload.get("jti")
-    if jti:
-        session_res = await db.execute(
-            select(models.UserSession).where(models.UserSession.token_jti == str(jti))
+    if not isinstance(jti, str) or not jti:
+        raise HTTPException(status_code=401, detail="Sesion invalida. Vuelve a iniciar sesion.")
+    session_res = await db.execute(
+        select(models.UserSession).where(models.UserSession.token_jti == jti)
+    )
+    session = session_res.scalars().first()
+    if (
+        not session
+        or session.user_id != token_data.sub
+        or session.tenant_id != payload.get("tenant_id")
+        or session.revoked_at is not None
+        or session.expires_at <= datetime.utcnow()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesion cerrada o expirada. Vuelve a iniciar sesion.",
         )
-        session = session_res.scalars().first()
-        if (
-            not session
-            or session.revoked_at is not None
-            or session.expires_at <= datetime.utcnow()
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Sesion cerrada o expirada. Vuelve a iniciar sesion.",
-            )
     result = await db.execute(select(models.User).where(models.User.id == token_data.sub))
     user = result.scalars().first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    if not user or user.role != "admin" or user.tenant_id != session.tenant_id:
+        raise HTTPException(status_code=403, detail="Usuario administrador no valido")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
     return user

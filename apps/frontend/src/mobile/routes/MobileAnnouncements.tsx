@@ -33,8 +33,18 @@ const formatDate = (value?: string | null) => value ? value.split('-').reverse()
 
 const parseAnnouncementDate = (value?: string | null) => {
   if (!value) return null
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
+    const [year, month, day] = value.slice(0, 10).split('-').map(Number)
+    return new Date(year, month - 1, day)
+  }
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
+}
+
+const endOfDay = (date: Date) => {
+  const copy = new Date(date)
+  copy.setHours(23, 59, 59, 999)
+  return copy
 }
 
 const addMonths = (date: Date, months: number) => {
@@ -45,12 +55,17 @@ const addMonths = (date: Date, months: number) => {
 
 const isStudentAnnouncementVisible = (announcement: Announcement) => {
   if (announcement.is_active === false) return false
-  if (announcement.end_date) return true
+  const now = new Date()
+  const start = parseAnnouncementDate(announcement.start_date)
+  if (start && start > now) return false
+  if (announcement.end_date) {
+    const end = parseAnnouncementDate(announcement.end_date)
+    return !end || endOfDay(end) >= now
+  }
   const anchor = announcement.start_date || announcement.created_at
   if (!anchor) return true
   const date = parseAnnouncementDate(anchor)
   if (!date) return true
-  const now = new Date()
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth()
 }
 
@@ -80,15 +95,15 @@ const announcementValidityText = (announcement: Announcement, role?: string) => 
 
 export default function MobileAnnouncements() {
   const user = getMobileUser()
-  const cacheKey = mobileCacheKey('announcements', user)
-  const [items, setItems] = useState<Announcement[]>(() => getMobileCache<Announcement[]>(cacheKey) || [])
+  const cacheKey = mobileCacheKey('announcements-v2', user)
+  const [items, setItems] = useState<Announcement[]>(() =>
+    (getMobileCache<Announcement[]>(cacheKey) || []).filter((item) => isMobileAnnouncementVisible(item, user?.role)))
   const [loading, setLoading] = useState(() => !getMobileCache<Announcement[]>(cacheKey))
 
   useEffect(() => {
     if (!items.length) setLoading(true)
-    const audience = user?.role === 'teacher' ? 'teachers' : 'students'
     mobileApi
-      .get<Announcement[]>('/api/pms/announcements', { params: { active_only: user?.role !== 'teacher', limit: 50, audience } })
+      .get<Announcement[]>('/api/pms/announcements/portal', { params: { limit: 50 } })
       .then((res) => {
         const next = (res.data || []).filter((item) => isMobileAnnouncementVisible(item, user?.role))
         setItems(next)

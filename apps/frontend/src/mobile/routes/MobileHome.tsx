@@ -107,12 +107,17 @@ const addMonths = (date: Date, months: number) => {
 
 const isStudentAnnouncementVisible = (announcement: Announcement) => {
   if (announcement.is_active === false) return false
-  if (announcement.end_date) return true
+  const now = new Date()
+  const start = parseAnnouncementDate(announcement.start_date)
+  if (start && start > now) return false
+  if (announcement.end_date) {
+    const end = parseAnnouncementDate(announcement.end_date)
+    return !end || endOfDay(end) >= now
+  }
   const anchor = announcement.start_date || announcement.created_at
   if (!anchor) return true
   const date = parseAnnouncementDate(anchor)
   if (!date) return true
-  const now = new Date()
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth()
 }
 
@@ -273,10 +278,11 @@ export default function MobileHome() {
   const user = getMobileUser()
   const studentCacheKey = mobileCacheKey('student-summary', user)
   const teacherCacheKey = mobileCacheKey('teacher-summary', user)
-  const announcementsCacheKey = mobileCacheKey('announcements', user)
+  const announcementsCacheKey = mobileCacheKey('announcements-v2', user)
   const [summary, setSummary] = useState<StudentSummary | null>(() => getMobileCache<StudentSummary>(studentCacheKey))
   const [teacherSummary, setTeacherSummary] = useState<TeacherSummary | null>(() => getMobileCache<TeacherSummary>(teacherCacheKey))
-  const [announcements, setAnnouncements] = useState<Announcement[]>(() => getMobileCache<Announcement[]>(announcementsCacheKey) || [])
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() =>
+    (getMobileCache<Announcement[]>(announcementsCacheKey) || []).filter((item) => isMobileAnnouncementVisible(item, user?.role)))
   const [announcementSlide, setAnnouncementSlide] = useState(0)
   const [expandedAnnouncementImage, setExpandedAnnouncementImage] = useState<{ src: string; title: string } | null>(null)
   const announcementTouchStart = useRef<{ x: number; y: number } | null>(null)
@@ -317,9 +323,8 @@ export default function MobileHome() {
       }).catch(() => setTeacherSummary(null))
     }
     if (user?.role) {
-      const audience = user.role === 'teacher' ? 'teachers' : 'students'
       mobileApi
-        .get<Announcement[]>('/api/pms/announcements', { params: { active_only: user.role !== 'teacher', limit: 50, audience } })
+        .get<Announcement[]>('/api/pms/announcements/portal', { params: { limit: 50 } })
         .then((res) => {
           const visible = (res.data || []).filter((item) => isMobileAnnouncementVisible(item, user.role))
           const next = sortAnnouncementsNewestFirst(visible)

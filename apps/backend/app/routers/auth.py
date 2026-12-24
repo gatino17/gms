@@ -36,8 +36,8 @@ async def login_access_token(
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
-    if getattr(user, "role", "admin") == "teacher":
-        raise HTTPException(status_code=403, detail="Acceso disponible solo desde el portal de profesores")
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Acceso disponible solo para administradores")
 
     if user.tenant_id is not None:
         tenant = await db.get(models.Tenant, user.tenant_id)
@@ -64,7 +64,7 @@ async def login_access_token(
     access_token = security.create_access_token(
         user.id,
         expires_delta=access_token_expires,
-        extra={"tenant_id": user.tenant_id, "jti": token_jti},
+        extra={"role": "admin", "tenant_id": user.tenant_id, "jti": token_jti},
     )
     user_agent = request.headers.get("user-agent")
     ip_address = request.client.host if request.client else None
